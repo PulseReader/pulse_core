@@ -26,7 +26,10 @@ impl Change {
     pub fn can_undo(&self) -> bool {
         matches!(
             self,
-            Self::DeleteProject(_) | Self::RemoveSource(_) | Self::MoveSource(..)
+            Self::DeleteProject(_)
+                | Self::RemoveSource(_)
+                | Self::RemoveLocation(..)
+                | Self::MoveSource(..)
         )
     }
 }
@@ -220,6 +223,15 @@ impl Workspace {
                 self.edit_source(id)?;
                 self.sources.retain(|s| s.id != id);
             }
+            Change::RemoveLocation(id, location) => {
+                self.project(id).ok_or_else(|| missing("project"))?;
+                let held = self.sources.len();
+                self.sources
+                    .retain(|s| s.project != id || s.location != location);
+                if self.sources.len() == held {
+                    return Err(missing("source"));
+                }
+            }
             Change::SetHistory(history) => self.history = history,
             Change::ForgetServer(name) => {
                 if !self.servers.iter().any(|server| server.name == name) {
@@ -295,6 +307,33 @@ mod tests {
                 .apply(Change::CreateProject("unmapped".into()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn removing_a_location_takes_its_logs_from_that_project_only() {
+        let mut workspace = Workspace::default();
+        workspace.settle();
+        workspace
+            .apply(Change::CreateProject("Launch".into()))
+            .unwrap();
+        let launch = workspace.projects[0].id;
+        let web = Location::Server("web".into());
+        for (project, location, name) in [
+            (launch, web.clone(), "a.log"),
+            (launch, web.clone(), "b.log"),
+            (launch, Location::ThisComputer, "c.log"),
+            (UNMAPPED, web.clone(), "d.log"),
+        ] {
+            workspace
+                .add_source(project, location, "/l", name, Load::Everything)
+                .unwrap();
+        }
+        let remove = Change::RemoveLocation(launch, web);
+        assert!(remove.can_undo());
+        workspace.apply(remove.clone()).unwrap();
+        let left: Vec<_> = workspace.sources.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(left, ["c.log", "d.log"]);
+        assert!(workspace.apply(remove).is_err());
     }
 
     #[test]

@@ -63,6 +63,7 @@ pub enum Change {
     SetFormat(SourceId, String),
     MoveSource(SourceId, ProjectId),
     RemoveSource(SourceId),
+    RemoveLocation(ProjectId, Location),
     SetHistory(QueryHistory),
     ForgetServer(String),
 }

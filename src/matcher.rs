@@ -3,8 +3,8 @@ use std::{cell::RefCell, collections::HashSet, ops::Range};
 use regex::{Regex, RegexBuilder};
 
 use crate::{
-    FileId, Filter, Finder, LevelSet, Line, LineId, MatchCount, Selection, Severity, Term,
-    parse_query,
+    FileId, Filter, Finder, Level, LevelSet, Line, LineId, MatchCount, Op, Selection, Severity,
+    Term, about_message, parse_query, parse_severity, phrase,
 };
 
 #[derive(Debug)]
@@ -21,6 +21,7 @@ pub struct Matcher {
     hidden_files: HashSet<FileId>,
     hidden_levels: HashSet<String>,
     terms: Vec<Term>,
+    in_message: Vec<(Finder, Op)>,
     text: Text,
     typed: bool,
     only_matches: bool,
@@ -36,7 +37,22 @@ pub struct Verdict {
 
 impl Matcher {
     pub fn new(filter: &Filter, is_field: impl Fn(&str) -> bool) -> Self {
-        let query = parse_query(&filter.text, |name| name == "level" || is_field(name));
+        let mut query = parse_query(&filter.text, |name| {
+            name == "level" || about_message(name) || is_field(name)
+        });
+        let mut in_message = Vec::new();
+        query.terms.retain(|term| {
+            let apart = about_message(&term.field) && !is_field(&term.field);
+            if apart && !term.op.compares() {
+                let finder = Finder::new(&term.value, filter.match_case);
+                in_message.push((finder, term.op));
+                return false;
+            }
+            true
+        });
+        if !filter.regex {
+            query.text = phrase(&query.text).into_owned();
+        }
         let text = if query.text.is_empty() {
             Text::Empty
         } else if filter.regex {
@@ -53,6 +69,7 @@ impl Matcher {
             hidden_files: filter.hidden_files.clone(),
             hidden_levels: filter.hidden_levels.clone(),
             terms: query.terms,
+            in_message,
             text,
             typed: !filter.text.trim().is_empty(),
             only_matches: filter.only_matches,
@@ -81,7 +98,9 @@ impl Matcher {
     }
 
     pub fn reads_text(&self) -> bool {
-        !self.terms.is_empty() || matches!(self.text, Text::Plain(..) | Text::Pattern(_))
+        !self.terms.is_empty()
+            || !self.in_message.is_empty()
+            || matches!(self.text, Text::Plain(..) | Text::Pattern(_))
     }
 
     pub fn judge(&self, line: &Line, levels: &LevelSet) -> Option<Verdict> {
@@ -103,20 +122,24 @@ impl Matcher {
         let level = severity.and_then(|severity| levels.resolve(severity));
         let terms_fit = self.terms.iter().all(|term| {
             if term.field == "level" {
-                level.is_some_and(|level| level.name.eq_ignore_ascii_case(&term.value))
+                level.is_some_and(|level| level_fits(term, level, levels))
             } else {
-                fields.iter().any(|(name, value)| {
-                    name.as_ref() == term.field && value.as_ref().eq_ignore_ascii_case(&term.value)
-                })
+                fields
+                    .iter()
+                    .any(|(name, value)| name.as_ref() == term.field && term.fits(value.as_ref()))
             }
         });
-        if !terms_fit {
+        let message_fits = self
+            .in_message
+            .iter()
+            .all(|(wanted, op)| wanted.is_match(message) == (*op == Op::Is));
+        if !terms_fit || !message_fits {
             return None;
         }
         let shown = level.is_none_or(|level| !self.hidden_levels.contains(&level.name));
         let hit = shown
             && match &self.text {
-                Text::Empty => !self.terms.is_empty(),
+                Text::Empty => !self.terms.is_empty() || !self.in_message.is_empty(),
                 Text::Broken => false,
                 _ => self.found(message, fields),
             };
@@ -167,7 +190,31 @@ impl Matcher {
                 joined.push_str(part);
             }
         }
+        if matches(&joined) {
+            return true;
+        }
+        joined.clear();
+        joined.push_str(message);
+        for (name, value) in fields {
+            for part in [" · ", name.as_ref(), ": ", value.as_ref()] {
+                joined.push_str(part);
+            }
+        }
         matches(&joined)
+    }
+}
+
+fn level_fits(term: &Term, level: &Level, levels: &LevelSet) -> bool {
+    let named = level.name.eq_ignore_ascii_case(&term.value);
+    match term.op {
+        Op::Is => named,
+        Op::Not => !named,
+        op => parse_severity(&term.value)
+            .or_else(|| {
+                let name = Severity::Name(term.value.clone());
+                levels.resolve(&name).map(|wanted| wanted.severity)
+            })
+            .is_some_and(|wanted| op.allows(level.severity.cmp(&wanted))),
     }
 }
 
@@ -207,7 +254,8 @@ mod tests {
     }
 
     fn judge(filter: &Filter, line: &Line) -> Option<Verdict> {
-        Matcher::new(filter, |name| name == "gateway").judge(line, &LevelSet::default())
+        Matcher::new(filter, |name| name == "gateway" || name == "ms")
+            .judge(line, &LevelSet::default())
     }
 
     #[test]
@@ -219,6 +267,24 @@ mod tests {
         assert!(!judge(&filter("missing"), &error).unwrap().hit);
         assert!(judge(&filter("nort"), &error).unwrap().hit);
         assert!(judge(&filter("way=nor"), &error).unwrap().hit);
+    }
+
+    #[test]
+    fn levels_and_numbers_compare() {
+        let mut slow = line("warn", "slow");
+        slow.fields.push((Arc::from("ms"), Arc::from("900")));
+        let shown = |text: &str| judge(&filter(text), &slow).is_some();
+        assert!(shown("level>=warn") && shown("level>=Warning") && shown("level<error"));
+        assert!(!shown("level>warn") && !shown("level<=info") && shown("level!=info"));
+        assert!(!shown("level>loud"));
+        assert!(shown("ms>500 ms<1000") && !shown("ms>900"));
+        assert!(shown("gateway!=north2") && !shown("gateway!=north"));
+        assert!(shown("message=slow") && shown("msg=\"low\"") && !shown("message=north"));
+        assert!(shown("message!=north") && !shown("message!=SLOW"));
+        let hit = |text: &str| judge(&filter(text), &slow).unwrap().hit;
+        assert!(hit("\"slow\"") && hit("\"slow") && hit("message=slow"));
+        assert!(hit("\"slow\" ms>5") && !hit("\"slow ms\""));
+        assert!(hit("slow · gateway: north") && hit("ms: 900") && !hit("ms: 901"));
     }
 
     #[test]

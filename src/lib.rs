@@ -1,4 +1,5 @@
 mod assemble;
+mod days;
 mod field;
 mod filter;
 mod id;
@@ -13,9 +14,11 @@ mod rules;
 mod server;
 mod sets;
 mod split;
+mod terminal;
 mod workspace;
 
 pub use assemble::*;
+pub use days::*;
 pub use field::*;
 pub use filter::*;
 pub use id::*;
@@ -30,4 +33,5 @@ pub use rules::*;
 pub use server::*;
 pub use sets::*;
 pub use split::*;
+pub use terminal::*;
 pub use workspace::*;

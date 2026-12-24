@@ -1,8 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    Clock, FieldRole, FileInfo, Format, Line, LineId, Millis, Parsed, SECOND, Severity, SourceId,
-    parse_severity,
+    Clock, Days, FieldRole, FileInfo, Format, Line, LineId, Millis, Parsed, SECOND, Severity,
+    SourceId, leading_clock, parse_severity, without_codes,
 };
 
 pub const MIXED_FORMATS: &str = "Mixed formats";
@@ -11,6 +11,7 @@ pub const MIXED_FORMATS: &str = "Mixed formats";
 pub struct Formats {
     preferred: Option<Arc<dyn Format>>,
     others: Vec<Arc<dyn Format>>,
+    by_days: bool,
 }
 
 impl Formats {
@@ -18,7 +19,16 @@ impl Formats {
         if let Some(first) = &preferred {
             others.retain(|other| other.name() != first.name());
         }
-        Self { preferred, others }
+        Self {
+            preferred,
+            others,
+            by_days: false,
+        }
+    }
+
+    pub fn by_days(mut self, by_days: bool) -> Self {
+        self.by_days = by_days;
+        self
     }
 
     pub fn preferred(&self) -> Option<&str> {
@@ -55,6 +65,7 @@ pub struct Assembler {
     formats: Formats,
     roles: HashMap<String, HashMap<String, FieldRole>>,
     mixed: bool,
+    days: HashMap<u32, Days>,
     names: HashMap<String, Arc<str>>,
     parent: Option<(Millis, Option<Severity>)>,
     orphans: Vec<(u32, u64, Arc<str>)>,
@@ -72,6 +83,7 @@ impl Assembler {
             formats,
             roles,
             mixed: false,
+            days: HashMap::new(),
             names: HashMap::new(),
             parent: None,
             orphans: Vec::new(),
@@ -91,6 +103,53 @@ impl Assembler {
         self.formats.preferred().is_none()
     }
 
+    pub fn counts_days(&self) -> bool {
+        self.formats.by_days && self.formats.preferred().is_some()
+    }
+
+    pub fn days_from(&self, number: u32) -> Option<u64> {
+        self.days.get(&number).map(Days::from)
+    }
+
+    pub fn next_begins(&self, number: u32) -> Option<Millis> {
+        self.days
+            .iter()
+            .filter(|(newer, _)| **newer > number)
+            .min_by_key(|(newer, _)| **newer)
+            .and_then(|(_, days)| days.earliest())
+    }
+
+    pub fn survey(&self, days: &mut Days, file: &FileInfo, offset: u64, text: &str) {
+        let text = without_codes(text);
+        if let Some(clock) = leading_clock(&text)
+            && let Some(at) = self
+                .formats
+                .read(&text, file)
+                .and_then(|(_, parsed)| parsed.at)
+        {
+            days.note(offset, clock, at);
+        }
+    }
+
+    pub fn add_days(&mut self, number: u32, days: Days) {
+        match self.days.get_mut(&number) {
+            Some(held) => held.prepend(days),
+            None => {
+                self.days.insert(number, days);
+            }
+        }
+    }
+
+    pub fn time_of(&self, file: &FileInfo, number: u32, offset: u64, text: &str) -> Option<Millis> {
+        let text = without_codes(text);
+        let at = self.formats.read(&text, file)?.1.at?;
+        let held = self.days.get(&number).filter(|_| self.counts_days());
+        Some(match (held, leading_clock(&text)) {
+            (Some(days), Some(clock)) => days.date(offset, clock, at),
+            _ => at,
+        })
+    }
+
     pub fn misfits(&self) -> usize {
         self.misfits
     }
@@ -107,8 +166,9 @@ impl Assembler {
         text: &str,
         out: &mut Vec<Arc<Line>>,
     ) {
+        let text = &*without_codes(text);
         let raw: Arc<str> = text.into();
-        let Some((format, parsed)) = self.formats.read(text, file) else {
+        let Some((format, mut parsed)) = self.formats.read(text, file) else {
             if self.is_undecided() {
                 let at = file.modified.unwrap_or(0);
                 out.push(self.line(at, number, offset, None, raw.clone(), Vec::new(), raw, true));
@@ -136,6 +196,14 @@ impl Assembler {
         };
         let name = format.name().to_string();
         self.mixed |= self.formats.preferred() != Some(name.as_str());
+        if self.counts_days()
+            && let Some(clock) = leading_clock(text)
+            && let Some(at) = parsed.at
+        {
+            let days = self.days.entry(number).or_default();
+            days.note(offset, clock, at);
+            parsed.at = Some(days.date(offset, clock, at));
+        }
         self.fitting(&name, number, offset, raw, parsed, out);
     }
 
