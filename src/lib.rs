@@ -13,7 +13,6 @@ mod rules;
 mod server;
 mod sets;
 mod split;
-mod store;
 mod workspace;
 
 pub use assemble::*;
@@ -31,5 +30,4 @@ pub use rules::*;
 pub use server::*;
 pub use sets::*;
 pub use split::*;
-pub use store::*;
 pub use workspace::*;

@@ -1,21 +1,27 @@
 use std::collections::HashMap;
 
-use crate::{FieldRole, LevelSet, Load, ProjectId, QueryHistory, SourceId};
+use crate::{FieldRole, LevelSet, Load, Millis, ProjectId, QueryHistory, Server, SourceId};
 
-#[derive(Clone, Debug, Default)]
+pub const ID_BLOCK: u32 = 10_000;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Workspace {
     pub projects: Vec<Project>,
     pub sources: Vec<Source>,
     pub history: QueryHistory,
+    pub servers: Vec<Server>,
+    pub ids: Option<u32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
     pub levels: LevelSet,
     pub pattern: String,
     pub roles: HashMap<FieldKey, FieldRole>,
+    pub created: Option<Millis>,
+    pub opened: Option<Millis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +41,8 @@ pub struct Source {
     pub filters: Vec<String>,
     pub load: Load,
     pub follow: bool,
+    pub read_as: Option<String>,
+    pub connected: Option<Millis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -56,4 +64,5 @@ pub enum Change {
     MoveSource(SourceId, ProjectId),
     RemoveSource(SourceId),
     SetHistory(QueryHistory),
+    ForgetServer(String),
 }

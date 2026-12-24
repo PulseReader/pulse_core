@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    Change, DEFAULT_PATTERN, LevelSet, Load, Location, Problem, ProblemKind, Project, ProjectId,
-    Source, SourceId, Workspace, check_project_name, copy_name,
+    Change, DEFAULT_PATTERN, ID_BLOCK, LevelSet, Load, Location, Millis, Problem, ProblemKind,
+    Project, ProjectId, Source, SourceId, Workspace, check_project_name, copy_name,
 };
 
 pub const UNMAPPED: ProjectId = ProjectId(0);
@@ -16,6 +16,8 @@ impl Project {
             levels: LevelSet::default(),
             pattern: DEFAULT_PATTERN.into(),
             roles: HashMap::new(),
+            created: None,
+            opened: None,
         }
     }
 }
@@ -62,12 +64,43 @@ impl Workspace {
             .filter(move |source| source.project == project)
     }
 
+    pub fn last_connected(&self, project: ProjectId) -> Option<Millis> {
+        self.sources_of(project)
+            .filter_map(|source| source.connected)
+            .max()
+    }
+
+    pub fn keep_activity(&mut self, newer: &Workspace) {
+        for project in &mut self.projects {
+            if let Some(newer) = newer.project(project.id) {
+                project.opened = newer.opened;
+            }
+        }
+        for source in &mut self.sources {
+            if let Some(newer) = newer.source(source.id) {
+                source.read_as.clone_from(&newer.read_as);
+                source.connected = newer.connected;
+            }
+        }
+    }
+
     fn next_project(&self) -> ProjectId {
-        ProjectId(self.projects.iter().map(|p| p.id.0).max().unwrap_or(0) + 1)
+        ProjectId(self.next_id(self.projects.iter().map(|p| p.id.0)))
     }
 
     fn next_source(&self) -> SourceId {
-        SourceId(self.sources.iter().map(|s| s.id.0).max().unwrap_or(0) + 1)
+        SourceId(self.next_id(self.sources.iter().map(|s| s.id.0)))
+    }
+
+    fn next_id(&self, taken: impl Iterator<Item = u32>) -> u32 {
+        let Some(from) = self.ids else {
+            return taken.max().unwrap_or(0) + 1;
+        };
+        let block = from..from.saturating_add(ID_BLOCK);
+        taken
+            .filter(|id| block.contains(id))
+            .max()
+            .map_or(from.max(1), |last| last + 1)
     }
 
     pub fn add_source(
@@ -96,6 +129,8 @@ impl Workspace {
             filters: Vec::new(),
             load,
             follow: true,
+            read_as: None,
+            connected: None,
         });
         Ok(id)
     }
@@ -140,6 +175,8 @@ impl Workspace {
                 let copy = Project {
                     id: self.next_project(),
                     name: copy_name(&original.name, names),
+                    created: None,
+                    opened: None,
                     ..original.clone()
                 };
                 let sources: Vec<_> = self.sources_of(id).cloned().collect();
@@ -150,6 +187,7 @@ impl Workspace {
                     self.sources.push(Source {
                         id,
                         project: new,
+                        connected: None,
                         ..source
                     });
                 }
@@ -169,7 +207,11 @@ impl Workspace {
             Change::SetRole(id, field, role) => {
                 self.edit(id)?.roles.insert(field, role);
             }
-            Change::SetFormat(id, format) => self.edit_source(id)?.format = Some(format),
+            Change::SetFormat(id, format) => {
+                let source = self.edit_source(id)?;
+                source.format = Some(format);
+                source.read_as = None;
+            }
             Change::MoveSource(id, project) => {
                 self.project(project).ok_or_else(|| missing("project"))?;
                 self.edit_source(id)?.project = project;
@@ -179,6 +221,12 @@ impl Workspace {
                 self.sources.retain(|s| s.id != id);
             }
             Change::SetHistory(history) => self.history = history,
+            Change::ForgetServer(name) => {
+                if !self.servers.iter().any(|server| server.name == name) {
+                    return Err(missing("server"));
+                }
+                self.servers.retain(|server| server.name != name);
+            }
         }
         Ok(())
     }
@@ -187,6 +235,37 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_ids_stay_inside_the_reserved_block() {
+        let mut workspace = Workspace {
+            ids: Some(20_001),
+            ..Workspace::default()
+        };
+        workspace.settle();
+        let add = |workspace: &mut Workspace, name: &str| {
+            workspace
+                .add_source(
+                    UNMAPPED,
+                    Location::ThisComputer,
+                    "/l",
+                    name,
+                    Load::Everything,
+                )
+                .unwrap()
+                .0
+        };
+        assert_eq!(add(&mut workspace, "a"), 20_001);
+        workspace.sources.push(Source {
+            id: SourceId(40_001),
+            ..workspace.sources[0].clone()
+        });
+        assert_eq!(add(&mut workspace, "b"), 20_002);
+        workspace
+            .apply(Change::CreateProject("Launch".into()))
+            .unwrap();
+        assert_eq!(workspace.projects[0].id, ProjectId(20_001));
+    }
 
     #[test]
     fn deleting_a_project_moves_its_sources_to_unmapped() {
@@ -216,5 +295,32 @@ mod tests {
                 .apply(Change::CreateProject("unmapped".into()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_copy_starts_without_history_and_a_new_format_forgets_the_old_reading() {
+        let mut workspace = Workspace::default();
+        workspace.settle();
+        let id = workspace
+            .add_source(
+                UNMAPPED,
+                Location::ThisComputer,
+                "/l",
+                "a.log",
+                Load::Everything,
+            )
+            .unwrap();
+        workspace.projects[0].opened = Some(1);
+        workspace.sources[0].connected = Some(2);
+        workspace.sources[0].read_as = Some("Logfmt".into());
+        workspace.apply(Change::DuplicateProject(UNMAPPED)).unwrap();
+        let copy = workspace.projects[0].clone();
+        assert_eq!((copy.created, copy.opened), (None, None));
+        assert_eq!(workspace.last_connected(copy.id), None);
+        assert_eq!(workspace.last_connected(UNMAPPED), Some(2));
+        workspace
+            .apply(Change::SetFormat(id, "JSON lines".into()))
+            .unwrap();
+        assert_eq!(workspace.source(id).unwrap().read_as, None);
     }
 }

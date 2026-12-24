@@ -1,6 +1,7 @@
 mod calendar;
 mod clock;
 mod color;
+mod dated;
 mod history;
 mod json;
 mod level;
@@ -11,6 +12,7 @@ mod timeline;
 pub use calendar::*;
 pub use clock::*;
 pub use color::*;
+pub use dated::*;
 pub use history::*;
 pub use json::*;
 pub use level::*;

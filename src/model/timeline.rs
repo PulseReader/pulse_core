@@ -1,4 +1,5 @@
 use super::clock::*;
+use super::dated::{dated, unpacked_name};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bin {
@@ -111,6 +112,9 @@ impl Selection {
 }
 
 pub fn file_label(name: &str) -> &str {
+    if let Some(found) = dated(name).filter(|found| found.before_extension) {
+        return &name[found.base.len() - ".log".len()..];
+    }
     let extension = name
         .match_indices(".log")
         .map(|(at, hit)| (at, at + hit.len()))
@@ -126,10 +130,10 @@ pub fn file_label(name: &str) -> &str {
 }
 
 pub fn rotation(name: &str) -> (&str, Option<u32>) {
-    let bare = [".gz", ".bz2", ".xz", ".zst"]
-        .iter()
-        .find_map(|ext| name.strip_suffix(ext))
-        .unwrap_or(name);
+    let bare = unpacked_name(name);
+    if dated(name).is_some() {
+        return (bare, None);
+    }
     match bare.rsplit_once('.') {
         Some((stem, n))
             if !stem.is_empty()
@@ -141,6 +145,10 @@ pub fn rotation(name: &str) -> (&str, Option<u32>) {
         }
         _ => (bare, None),
     }
+}
+
+pub fn base_name(name: &str) -> String {
+    dated(name).map_or_else(|| rotation(name).0.to_string(), |found| found.base)
 }
 
 pub fn first_number<'a>(names: impl IntoIterator<Item = &'a str>) -> u32 {
@@ -239,8 +247,17 @@ mod tests {
         );
         assert_eq!(rotation("payments.log.2.gz"), ("payments.log", Some(2)));
         assert_eq!(rotation("system.log.0.bz2"), ("system.log", Some(0)));
+        for extension in ["gz", "bz2", "xz", "zst", "lz4"] {
+            let name = format!("a.log.3.{extension}");
+            assert_eq!(rotation(&name), ("a.log", Some(3)));
+        }
         assert_eq!(rotation("syslog.1"), ("syslog", Some(1)));
         assert_eq!(rotation("1"), ("1", None));
+        assert_eq!(rotation("app.log.20261224.2"), ("app.log.20261224.2", None));
+        assert_eq!(base_name("app.log.20261224.2"), "app.log");
+        assert_eq!(base_name("app.log.2.gz"), "app.log");
+        assert_eq!(file_label("app-2026-12-24.log.gz"), "-2026-12-24.log.gz");
+        assert_eq!(file_label("app.log-20261224"), "-20261224");
         assert_eq!(first_number(["a.log", "a.log.1"]), 1);
         assert_eq!(first_number(["a.log", "a.log.0.gz", "a.log.1.gz"]), 0);
         assert_eq!((age("a.log", 1), age("a.log.1", 1)), (0, 1));

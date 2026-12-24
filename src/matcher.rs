@@ -2,7 +2,10 @@ use std::{cell::RefCell, collections::HashSet, ops::Range};
 
 use regex::{Regex, RegexBuilder};
 
-use crate::{FileId, Filter, Finder, LevelSet, Line, MatchCount, Selection, Term, parse_query};
+use crate::{
+    FileId, Filter, Finder, LevelSet, Line, LineId, MatchCount, Selection, Severity, Term,
+    parse_query,
+};
 
 #[derive(Debug)]
 enum Text {
@@ -77,20 +80,33 @@ impl Matcher {
         }
     }
 
+    pub fn reads_text(&self) -> bool {
+        !self.terms.is_empty() || matches!(self.text, Text::Plain(..) | Text::Pattern(_))
+    }
+
     pub fn judge(&self, line: &Line, levels: &LevelSet) -> Option<Verdict> {
-        if !self.range.contains(line.id.at) || self.hidden_files.contains(&line.id.file_id()) {
+        let severity = line.severity.as_ref();
+        self.judge_parts(line.id, severity, &line.message, &line.fields, levels)
+    }
+
+    pub fn judge_parts<S: AsRef<str>>(
+        &self,
+        id: LineId,
+        severity: Option<&Severity>,
+        message: &str,
+        fields: &[(S, S)],
+        levels: &LevelSet,
+    ) -> Option<Verdict> {
+        if !self.range.contains(id.at) || self.hidden_files.contains(&id.file_id()) {
             return None;
         }
-        let level = line
-            .severity
-            .as_ref()
-            .and_then(|severity| levels.resolve(severity));
+        let level = severity.and_then(|severity| levels.resolve(severity));
         let terms_fit = self.terms.iter().all(|term| {
             if term.field == "level" {
                 level.is_some_and(|level| level.name.eq_ignore_ascii_case(&term.value))
             } else {
-                line.fields.iter().any(|(name, value)| {
-                    **name == *term.field && value.eq_ignore_ascii_case(&term.value)
+                fields.iter().any(|(name, value)| {
+                    name.as_ref() == term.field && value.as_ref().eq_ignore_ascii_case(&term.value)
                 })
             }
         });
@@ -102,7 +118,7 @@ impl Matcher {
             && match &self.text {
                 Text::Empty => !self.terms.is_empty(),
                 Text::Broken => false,
-                _ => self.found(line),
+                _ => self.found(message, fields),
             };
         Some(Verdict {
             level: level.and_then(|found| {
@@ -127,24 +143,23 @@ impl Matcher {
         }
     }
 
-    fn found(&self, line: &Line) -> bool {
+    fn found<S: AsRef<str>>(&self, message: &str, fields: &[(S, S)]) -> bool {
         let matches = |text: &str| match &self.text {
             Text::Plain(finder, _) => finder.is_match(text),
             Text::Pattern(pattern) => pattern.find_iter(text).any(|found| !found.is_empty()),
             _ => false,
         };
-        if matches(&line.message) {
+        if matches(message) {
             return true;
         }
         if matches!(self.text, Text::Plain(_, false)) {
-            return line
-                .fields
+            return fields
                 .iter()
-                .any(|(name, value)| matches(name) || matches(value));
+                .any(|(name, value)| matches(name.as_ref()) || matches(value.as_ref()));
         }
         let mut joined = self.joined.borrow_mut();
         joined.clear();
-        for (name, value) in &line.fields {
+        for (name, value) in fields {
             if !joined.is_empty() {
                 joined.push(' ');
             }
@@ -161,7 +176,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{LineId, Severity, SourceId};
+    use crate::SourceId;
 
     fn line(level: &str, message: &str) -> Line {
         Line {

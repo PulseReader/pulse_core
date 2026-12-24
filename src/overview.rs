@@ -4,6 +4,7 @@ use crate::{Bin, FileId, Millis, Problem, SourceId};
 pub struct Overview {
     pub span: Option<(Millis, Millis)>,
     pub has_earlier: bool,
+    pub bin: Millis,
     pub sources: Vec<SourceOverview>,
 }
 

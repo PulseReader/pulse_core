@@ -37,6 +37,9 @@ pub trait Reader: Send {
     fn files(&mut self) -> Result<Vec<FileInfo>, Problem>;
     fn read(&mut self, file: &FileInfo, from: u64, into: &mut [u8]) -> Result<usize, Problem>;
     fn wait(&mut self, longest: Duration);
+    fn unpacked_size(&mut self, _: &FileInfo) -> Result<Option<u64>, Problem> {
+        Ok(None)
+    }
 }
 
 pub trait Place: Send + Sync {
@@ -62,4 +65,7 @@ pub trait Format: Send + Sync {
 pub trait Keeper: Send {
     fn load(&mut self) -> Result<Workspace, Problem>;
     fn save(&mut self, workspace: &Workspace) -> Result<(), Problem>;
+    fn reload(&mut self) -> Result<Option<Workspace>, Problem> {
+        Ok(None)
+    }
 }
