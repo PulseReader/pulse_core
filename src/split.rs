@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use memchr::memchr;
 
-pub const LONGEST_LINE: usize = 64 * 1024;
+pub const LONGEST_LINE: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub struct Splitter {

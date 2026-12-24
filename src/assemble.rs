@@ -5,10 +5,56 @@ use crate::{
     parse_severity,
 };
 
+pub const MIXED_FORMATS: &str = "Mixed formats";
+
+#[derive(Clone, Default)]
+pub struct Formats {
+    preferred: Option<Arc<dyn Format>>,
+    others: Vec<Arc<dyn Format>>,
+}
+
+impl Formats {
+    pub fn new(preferred: Option<Arc<dyn Format>>, mut others: Vec<Arc<dyn Format>>) -> Self {
+        if let Some(first) = &preferred {
+            others.retain(|other| other.name() != first.name());
+        }
+        Self { preferred, others }
+    }
+
+    pub fn preferred(&self) -> Option<&str> {
+        self.preferred.as_deref().map(Format::name)
+    }
+
+    pub fn read(&self, line: &str, file: &FileInfo) -> Option<(&Arc<dyn Format>, Parsed)> {
+        let first = self.preferred.as_ref()?;
+        if let Some(parsed) = first.parse(line, file) {
+            return Some((first, parsed));
+        }
+        if line.starts_with([' ', '\t']) {
+            return None;
+        }
+        self.others.iter().find_map(|format| {
+            format
+                .parse(line, file)
+                .filter(telling)
+                .map(|parsed| (format, parsed))
+        })
+    }
+}
+
+fn telling(parsed: &Parsed) -> bool {
+    parsed.at.is_some()
+        || parsed
+            .fields
+            .iter()
+            .any(|field| matches!(field.role, FieldRole::Level | FieldRole::Message))
+}
+
 pub struct Assembler {
     source: SourceId,
-    format: Option<Arc<dyn Format>>,
-    roles: HashMap<String, FieldRole>,
+    formats: Formats,
+    roles: HashMap<String, HashMap<String, FieldRole>>,
+    mixed: bool,
     names: HashMap<String, Arc<str>>,
     parent: Option<(Millis, Option<Severity>)>,
     orphans: Vec<(u32, u64, Arc<str>)>,
@@ -18,13 +64,14 @@ pub struct Assembler {
 impl Assembler {
     pub fn new(
         source: SourceId,
-        format: Option<Arc<dyn Format>>,
-        roles: HashMap<String, FieldRole>,
+        formats: Formats,
+        roles: HashMap<String, HashMap<String, FieldRole>>,
     ) -> Self {
         Self {
             source,
-            format,
+            formats,
             roles,
+            mixed: false,
             names: HashMap::new(),
             parent: None,
             orphans: Vec::new(),
@@ -33,7 +80,15 @@ impl Assembler {
     }
 
     pub fn format_name(&self) -> Option<&str> {
-        self.format.as_deref().map(Format::name)
+        if self.mixed {
+            Some(MIXED_FORMATS)
+        } else {
+            self.formats.preferred()
+        }
+    }
+
+    pub fn is_undecided(&self) -> bool {
+        self.formats.preferred().is_none()
     }
 
     pub fn misfits(&self) -> usize {
@@ -53,12 +108,12 @@ impl Assembler {
         out: &mut Vec<Arc<Line>>,
     ) {
         let raw: Arc<str> = text.into();
-        let Some(format) = &self.format else {
-            let at = file.modified.unwrap_or(0);
-            out.push(self.line(at, number, offset, None, raw.clone(), Vec::new(), raw, true));
-            return;
-        };
-        let Some(parsed) = format.parse(text, file) else {
+        let Some((format, parsed)) = self.formats.read(text, file) else {
+            if self.is_undecided() {
+                let at = file.modified.unwrap_or(0);
+                out.push(self.line(at, number, offset, None, raw.clone(), Vec::new(), raw, true));
+                return;
+            }
             self.misfits += 1;
             match &self.parent {
                 Some((at, severity)) => {
@@ -79,11 +134,14 @@ impl Assembler {
             }
             return;
         };
-        self.fitting(number, offset, raw, parsed, out);
+        let name = format.name().to_string();
+        self.mixed |= self.formats.preferred() != Some(name.as_str());
+        self.fitting(&name, number, offset, raw, parsed, out);
     }
 
     fn fitting(
         &mut self,
+        format: &str,
         number: u32,
         offset: u64,
         raw: Arc<str>,
@@ -93,12 +151,14 @@ impl Assembler {
         let mut at = parsed.at;
         let (mut timed, mut severity, mut message) = (false, None, None);
         let mut fields = Vec::new();
+        let roles = self.roles.get(format);
         for field in parsed.fields {
-            let role = self.roles.get(&field.name).copied().unwrap_or(field.role);
+            let given = roles.and_then(|roles| roles.get(&field.name)).copied();
+            let role = given.unwrap_or(field.role);
             match role {
                 FieldRole::Time if !timed => {
                     timed = true;
-                    if self.roles.contains_key(&field.name) {
+                    if given.is_some() {
                         at = timestamp(&field.value).or(at);
                     }
                 }
