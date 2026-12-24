@@ -1,0 +1,64 @@
+use std::{sync::Arc, time::Duration};
+
+use crate::{Answer, Millis, Parsed, Problem, Question, Server, Workspace};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub modified: Option<Millis>,
+    pub identity: Option<u64>,
+    pub can_read: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileSet {
+    pub name: String,
+    pub format: Option<String>,
+    pub covers: Option<(Millis, Millis)>,
+    pub files: Vec<FileInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    LastLines(usize),
+    Last(Millis),
+    Everything,
+}
+
+impl Default for Load {
+    fn default() -> Self {
+        Self::LastLines(10_000)
+    }
+}
+
+pub trait Reader: Send {
+    fn files(&mut self) -> Result<Vec<FileInfo>, Problem>;
+    fn read(&mut self, file: &FileInfo, from: u64, into: &mut [u8]) -> Result<usize, Problem>;
+    fn wait(&mut self, longest: Duration);
+}
+
+pub trait Place: Send + Sync {
+    fn list(&self, folder: &str) -> Result<Vec<FileInfo>, Problem>;
+    fn reader(&self, set: &FileSet) -> Result<Box<dyn Reader>, Problem>;
+}
+
+pub trait Servers: Send + Sync {
+    fn known(&self) -> Vec<Server>;
+    fn connect(&self, server: &Server, ask: &dyn Ask) -> Result<Arc<dyn Place>, Problem>;
+}
+
+pub trait Ask: Send + Sync {
+    fn ask(&self, question: Question) -> Option<Answer>;
+}
+
+pub trait Format: Send + Sync {
+    fn name(&self) -> &str;
+    fn parse(&self, line: &str, file: &FileInfo) -> Option<Parsed>;
+}
+
+pub trait Keeper: Send {
+    fn load(&mut self) -> Result<Workspace, Problem>;
+    fn save(&mut self, workspace: &Workspace) -> Result<(), Problem>;
+}

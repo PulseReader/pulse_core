@@ -1,0 +1,10 @@
+[package]
+name = "pulse_core"
+version = "0.1.0"
+edition = "2024"
+description = "Log lines, filters, projects and the traits that supply them, for PulseReader"
+publish = false
+
+[dependencies]
+memchr = "2"
+zeroize = "1"
