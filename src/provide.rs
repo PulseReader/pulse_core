@@ -51,6 +51,7 @@ pub trait Servers: Send + Sync {
 
 pub trait Ask: Send + Sync {
     fn ask(&self, question: Question) -> Option<Answer>;
+    fn tell(&self, _: Problem) {}
 }
 
 pub trait Format: Send + Sync {

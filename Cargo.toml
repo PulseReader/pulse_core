@@ -7,4 +7,5 @@ publish = false
 
 [dependencies]
 memchr = "2"
+regex = "1"
 zeroize = "1"

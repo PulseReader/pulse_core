@@ -62,6 +62,6 @@ mod tests {
         sorted.sort();
         assert_eq!(sorted, shown);
         let (_, oldest) = crate::rotation("app.log.9999");
-        assert!(newest.checked_sub(oldest).is_some());
+        assert!(newest.checked_sub(oldest.unwrap_or(0) + 1).is_some());
     }
 }

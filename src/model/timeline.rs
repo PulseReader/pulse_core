@@ -125,7 +125,7 @@ pub fn file_label(name: &str) -> &str {
     }
 }
 
-pub fn rotation(name: &str) -> (&str, u32) {
+pub fn rotation(name: &str) -> (&str, Option<u32>) {
     let bare = [".gz", ".bz2", ".xz", ".zst"]
         .iter()
         .find_map(|ext| name.strip_suffix(ext))
@@ -137,10 +137,21 @@ pub fn rotation(name: &str) -> (&str, u32) {
                 && n.bytes().all(|b| b.is_ascii_digit())
                 && !n.is_empty() =>
         {
-            (stem, n.parse().unwrap_or(0))
+            (stem, n.parse().ok())
         }
-        _ => (bare, 0),
+        _ => (bare, None),
     }
+}
+
+pub fn first_number<'a>(names: impl IntoIterator<Item = &'a str>) -> u32 {
+    let from_zero = names.into_iter().any(|name| rotation(name).1 == Some(0));
+    u32::from(!from_zero)
+}
+
+pub fn age(name: &str, first: u32) -> u32 {
+    rotation(name)
+        .1
+        .map_or(0, |number| (number + 1).saturating_sub(first))
 }
 
 #[cfg(test)]
@@ -221,11 +232,19 @@ mod tests {
 
     #[test]
     fn reads_rotated_names() {
-        assert_eq!(rotation("checkout-api.log"), ("checkout-api.log", 0));
-        assert_eq!(rotation("checkout-api.log.1"), ("checkout-api.log", 1));
-        assert_eq!(rotation("payments.log.2.gz"), ("payments.log", 2));
-        assert_eq!(rotation("syslog.1"), ("syslog", 1));
-        assert_eq!(rotation("1"), ("1", 0));
+        assert_eq!(rotation("checkout-api.log"), ("checkout-api.log", None));
+        assert_eq!(
+            rotation("checkout-api.log.1"),
+            ("checkout-api.log", Some(1))
+        );
+        assert_eq!(rotation("payments.log.2.gz"), ("payments.log", Some(2)));
+        assert_eq!(rotation("system.log.0.bz2"), ("system.log", Some(0)));
+        assert_eq!(rotation("syslog.1"), ("syslog", Some(1)));
+        assert_eq!(rotation("1"), ("1", None));
+        assert_eq!(first_number(["a.log", "a.log.1"]), 1);
+        assert_eq!(first_number(["a.log", "a.log.0.gz", "a.log.1.gz"]), 0);
+        assert_eq!((age("a.log", 1), age("a.log.1", 1)), (0, 1));
+        assert_eq!((age("a.log", 0), age("a.log.0", 0)), (0, 1));
         assert_eq!(file_label("checkout-api.log"), ".log");
         assert_eq!(file_label("payments.log.2.gz"), ".2.gz");
         assert_eq!(file_label("syslog.1"), ".1");
