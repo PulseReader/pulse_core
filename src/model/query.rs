@@ -110,7 +110,13 @@ impl Finder {
     }
 
     pub fn matches<'a>(&'a self, haystack: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
-        let plain = matches!(self.0, Needle::AnyCase { ascii: Some(_), .. }) && haystack.is_ascii();
+        let plain = match &self.0 {
+            Needle::AnyCase {
+                ascii: Some(needle),
+                ..
+            } => haystack.is_ascii() || !has_lookalike(needle, haystack),
+            _ => false,
+        };
         let mut at = 0;
         std::iter::from_fn(move || {
             let hit = self.next_match(haystack, at, plain)?;
@@ -146,6 +152,14 @@ impl Finder {
             }
         }
     }
+}
+
+const LOOKALIKES: [(u8, char); 2] = [(b'i', '\u{130}'), (b'k', '\u{212A}')];
+
+fn has_lookalike(needle: &[u8], haystack: &str) -> bool {
+    LOOKALIKES
+        .iter()
+        .any(|&(letter, other)| needle.contains(&letter) && haystack.contains(other))
 }
 
 fn lowercase_prefix(text: &str, wanted: &[char]) -> Option<usize> {
@@ -293,6 +307,26 @@ mod tests {
         assert_eq!(find_all("ÅNGSTRÖM ångström", "ström", false).len(), 2);
         assert!(!Finder::new("Gate", true).is_match("gate"));
         assert!(!Finder::new("", false).is_match("gate"));
+    }
+
+    #[test]
+    fn only_listed_characters_lowercase_into_ascii() {
+        let found: Vec<char> = ('\u{80}'..=char::MAX)
+            .filter(|c| c.to_lowercase().any(|lower| lower.is_ascii()))
+            .collect();
+        assert_eq!(found, LOOKALIKES.map(|(_, other)| other));
+        for (letter, other) in LOOKALIKES {
+            assert!(
+                other
+                    .to_lowercase()
+                    .any(|lower| lower == char::from(letter))
+            );
+        }
+        assert_eq!(find_all("“\u{212A}ey” key", "key", false), [3..8, 12..15]);
+        assert_eq!(
+            find_all("“Key” é", "key", false),
+            std::slice::from_ref(&(3..6))
+        );
     }
 
     #[test]
