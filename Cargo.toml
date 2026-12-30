@@ -5,7 +5,11 @@ edition = "2024"
 description = "Log lines, filters, projects and the traits that supply them, for PulseReader"
 publish = false
 
+[features]
+fields = ["dep:rusqlite"]
+
 [dependencies]
 memchr = "2"
 regex = "1"
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 zeroize = "1"

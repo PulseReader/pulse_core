@@ -3,8 +3,8 @@ use std::{cell::RefCell, collections::HashSet, ops::Range};
 use regex::{Regex, RegexBuilder};
 
 use crate::{
-    FileId, Filter, Finder, Level, LevelSet, Line, LineId, MatchCount, Op, Selection, Severity,
-    Term, about_message, parse_query, parse_severity, phrase,
+    FileId, Filter, Finder, Level, LevelSet, Line, LineId, MatchCount, OTHER_LEVEL, Op, Selection,
+    Severity, Term, about_message, parse_query, parse_severity, phrase,
 };
 
 #[derive(Debug)]
@@ -97,6 +97,14 @@ impl Matcher {
         }
     }
 
+    pub fn reads_message(&self) -> bool {
+        !self.in_message.is_empty() || matches!(self.text, Text::Plain(..) | Text::Pattern(_))
+    }
+
+    pub fn field_terms(&self) -> impl Iterator<Item = &Term> {
+        self.terms.iter().filter(|term| term.field != "level")
+    }
+
     pub fn reads_text(&self) -> bool {
         !self.terms.is_empty()
             || !self.in_message.is_empty()
@@ -105,7 +113,12 @@ impl Matcher {
 
     pub fn judge(&self, line: &Line, levels: &LevelSet) -> Option<Verdict> {
         let severity = line.severity.as_ref();
-        self.judge_parts(line.id, severity, &line.message, &line.fields, levels)
+        let fields: Vec<(&str, &str)> = line
+            .fields
+            .iter()
+            .map(|(name, value)| (&**name, value))
+            .collect();
+        self.judge_parts(line.id, severity, &line.message, &fields, levels)
     }
 
     pub fn judge_parts<S: AsRef<str>>(
@@ -116,6 +129,26 @@ impl Matcher {
         fields: &[(S, S)],
         levels: &LevelSet,
     ) -> Option<Verdict> {
+        self.verdict(id, severity, message, Some(fields), levels)
+    }
+
+    pub fn judge_indexed(
+        &self,
+        id: LineId,
+        severity: Option<&Severity>,
+        levels: &LevelSet,
+    ) -> Option<Verdict> {
+        self.verdict::<&str>(id, severity, "", None, levels)
+    }
+
+    fn verdict<S: AsRef<str>>(
+        &self,
+        id: LineId,
+        severity: Option<&Severity>,
+        message: &str,
+        fields: Option<&[(S, S)]>,
+        levels: &LevelSet,
+    ) -> Option<Verdict> {
         if !self.range.contains(id.at) || self.hidden_files.contains(&id.file_id()) {
             return None;
         }
@@ -124,9 +157,11 @@ impl Matcher {
             if term.field == "level" {
                 level.is_some_and(|level| level_fits(term, level, levels))
             } else {
-                fields
-                    .iter()
-                    .any(|(name, value)| name.as_ref() == term.field && term.fits(value.as_ref()))
+                fields.is_none_or(|fields| {
+                    fields.iter().any(|(name, value)| {
+                        name.as_ref() == term.field && term.fits(value.as_ref())
+                    })
+                })
             }
         });
         let message_fits = self
@@ -136,12 +171,13 @@ impl Matcher {
         if !terms_fit || !message_fits {
             return None;
         }
-        let shown = level.is_none_or(|level| !self.hidden_levels.contains(&level.name));
+        let name = level.map_or(OTHER_LEVEL, |level| &level.name);
+        let shown = !self.hidden_levels.contains(name);
         let hit = shown
             && match &self.text {
                 Text::Empty => !self.terms.is_empty() || !self.in_message.is_empty(),
                 Text::Broken => false,
-                _ => self.found(message, fields),
+                _ => self.found(message, fields.unwrap_or_default()),
             };
         Some(Verdict {
             level: level.and_then(|found| {
@@ -235,7 +271,7 @@ mod tests {
             },
             severity: Some(Severity::Name(level.into())),
             message: message.into(),
-            fields: vec![(Arc::from("gateway"), Arc::from("north"))],
+            fields: vec![(Arc::from("gateway"), Arc::from("north"))].into(),
             raw: message.into(),
             fits: true,
         }
@@ -272,7 +308,11 @@ mod tests {
     #[test]
     fn levels_and_numbers_compare() {
         let mut slow = line("warn", "slow");
-        slow.fields.push((Arc::from("ms"), Arc::from("900")));
+        slow.fields = vec![
+            (Arc::from("gateway"), Arc::from("north")),
+            (Arc::from("ms"), Arc::from("900")),
+        ]
+        .into();
         let shown = |text: &str| judge(&filter(text), &slow).is_some();
         assert!(shown("level>=warn") && shown("level>=Warning") && shown("level<error"));
         assert!(!shown("level>warn") && !shown("level<=info") && shown("level!=info"));
@@ -293,6 +333,11 @@ mod tests {
         hidden.hidden_levels.insert("Error".into());
         let verdict = judge(&hidden, &line("error", "x")).unwrap();
         assert_eq!((verdict.level, verdict.shown), (Some(3), false));
+        let unknown = line("fail ?", "x");
+        assert!(judge(&hidden, &unknown).unwrap().shown);
+        hidden.hidden_levels.insert(OTHER_LEVEL.into());
+        let verdict = judge(&hidden, &unknown).unwrap();
+        assert_eq!((verdict.level, verdict.shown), (None, false));
         let mut broken = filter("(");
         broken.regex = true;
         let matcher = Matcher::new(&broken, |_| false);

@@ -34,6 +34,10 @@ impl Days {
         self.from
     }
 
+    pub fn until(&self) -> Option<u64> {
+        self.last.map(|(offset, ..)| offset)
+    }
+
     pub fn earliest(&self) -> Option<Millis> {
         let (_, clock) = self.first?;
         let (_, newest, anchor) = self.last?;

@@ -1,8 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    Clock, Days, FieldRole, FileInfo, Format, Line, LineId, Millis, Parsed, SECOND, Severity,
-    SourceId, leading_clock, parse_severity, without_codes,
+    CUSTOM_PATTERN, Clock, Days, FieldRole, FieldsBuilder, FileInfo, Format, Line, LineFields,
+    LineId, Millis, Parsed, SECOND, Severity, SourceId, is_standard_level, leading_clock,
+    parse_severity, without_codes,
 };
 
 pub const MIXED_FORMATS: &str = "Mixed formats";
@@ -44,12 +45,34 @@ impl Formats {
             return None;
         }
         self.others.iter().find_map(|format| {
+            let guessed = format.name() == CUSTOM_PATTERN;
             format
                 .parse(line, file)
-                .filter(telling)
+                .filter(|parsed| {
+                    if guessed {
+                        sure(parsed)
+                    } else {
+                        telling(parsed)
+                    }
+                })
                 .map(|parsed| (format, parsed))
         })
     }
+}
+
+fn known(severity: &Severity) -> bool {
+    match severity {
+        Severity::Number(_) => true,
+        Severity::Name(name) => is_standard_level(name),
+    }
+}
+
+fn sure(parsed: &Parsed) -> bool {
+    parsed.at.is_some()
+        || parsed
+            .fields
+            .iter()
+            .any(|field| field.role == FieldRole::Level && is_standard_level(&field.value))
 }
 
 fn telling(parsed: &Parsed) -> bool {
@@ -60,6 +83,7 @@ fn telling(parsed: &Parsed) -> bool {
             .any(|field| matches!(field.role, FieldRole::Level | FieldRole::Message))
 }
 
+#[derive(Clone)]
 pub struct Assembler {
     source: SourceId,
     formats: Formats,
@@ -99,6 +123,10 @@ impl Assembler {
         }
     }
 
+    pub fn preferred(&self) -> Option<&str> {
+        self.formats.preferred()
+    }
+
     pub fn is_undecided(&self) -> bool {
         self.formats.preferred().is_none()
     }
@@ -119,16 +147,54 @@ impl Assembler {
             .and_then(|(_, days)| days.earliest())
     }
 
-    pub fn survey(&self, days: &mut Days, file: &FileInfo, offset: u64, text: &str) {
+    pub fn days_until(&self, number: u32) -> Option<u64> {
+        self.days.get(&number).and_then(Days::until)
+    }
+
+    pub fn clock_of(&self, file: &FileInfo, text: &str) -> Option<(Millis, Millis)> {
         let text = without_codes(text);
-        if let Some(clock) = leading_clock(&text)
-            && let Some(at) = self
-                .formats
-                .read(&text, file)
-                .and_then(|(_, parsed)| parsed.at)
-        {
+        let clock = leading_clock(&text)?;
+        let at = self.formats.read(&text, file)?.1.at?;
+        Some((clock, at))
+    }
+
+    pub fn survey(&self, days: &mut Days, file: &FileInfo, offset: u64, text: &str) {
+        if let Some((clock, at)) = self.clock_of(file, text) {
             days.note(offset, clock, at);
         }
+    }
+
+    pub fn begins_a_record(&self, file: &FileInfo, text: &str) -> bool {
+        self.formats
+            .read(&without_codes(text), file)
+            .is_some_and(|(_, parsed)| parsed.at.is_some())
+    }
+
+    pub fn split_off(&mut self) -> Self {
+        let mut first = self.clone();
+        first.misfits = 0;
+        self.orphans.clear();
+        first
+    }
+
+    pub fn fork(&self) -> Self {
+        Self {
+            parent: None,
+            orphans: Vec::new(),
+            misfits: 0,
+            ..self.clone()
+        }
+    }
+
+    pub fn has_orphans(&self) -> bool {
+        !self.orphans.is_empty()
+    }
+
+    pub fn rejoin(&mut self, part: Self) {
+        self.mixed |= part.mixed;
+        self.misfits += part.misfits;
+        self.parent = part.parent.or(self.parent.take());
+        self.orphans.extend(part.orphans);
     }
 
     pub fn add_days(&mut self, number: u32, days: Days) {
@@ -154,6 +220,14 @@ impl Assembler {
         self.misfits
     }
 
+    pub fn parent(&self) -> Option<(Millis, Option<Severity>)> {
+        self.parent.clone()
+    }
+
+    pub fn resume(&mut self, parent: Option<(Millis, Option<Severity>)>) {
+        self.parent = parent;
+    }
+
     pub fn forget_parent(&mut self) {
         self.parent = None;
     }
@@ -171,31 +245,22 @@ impl Assembler {
         let Some((format, mut parsed)) = self.formats.read(text, file) else {
             if self.is_undecided() {
                 let at = file.modified.unwrap_or(0);
-                out.push(self.line(at, number, offset, None, raw.clone(), Vec::new(), raw, true));
+                out.push(self.line(
+                    at,
+                    number,
+                    offset,
+                    None,
+                    raw.clone(),
+                    LineFields::default(),
+                    raw,
+                    true,
+                ));
                 return;
             }
-            self.misfits += 1;
-            match &self.parent {
-                Some((at, severity)) => {
-                    let (at, severity) = (*at, severity.clone());
-                    let message = raw.clone();
-                    out.push(self.line(
-                        at,
-                        number,
-                        offset,
-                        severity,
-                        message,
-                        Vec::new(),
-                        raw,
-                        false,
-                    ));
-                }
-                None => self.orphans.push((number, offset, raw)),
-            }
+            self.carry_on(number, offset, raw, out);
             return;
         };
         let name = format.name().to_string();
-        self.mixed |= self.formats.preferred() != Some(name.as_str());
         if self.counts_days()
             && let Some(clock) = leading_clock(text)
             && let Some(at) = parsed.at
@@ -205,6 +270,27 @@ impl Assembler {
             parsed.at = Some(days.date(offset, clock, at));
         }
         self.fitting(&name, number, offset, raw, parsed, out);
+    }
+
+    fn carry_on(&mut self, number: u32, offset: u64, raw: Arc<str>, out: &mut Vec<Arc<Line>>) {
+        self.misfits += 1;
+        match &self.parent {
+            Some((at, severity)) => {
+                let (at, severity) = (*at, severity.clone());
+                let message = raw.clone();
+                out.push(self.line(
+                    at,
+                    number,
+                    offset,
+                    severity,
+                    message,
+                    LineFields::default(),
+                    raw,
+                    false,
+                ));
+            }
+            None => self.orphans.push((number, offset, raw)),
+        }
     }
 
     fn fitting(
@@ -218,7 +304,7 @@ impl Assembler {
     ) {
         let mut at = parsed.at;
         let (mut timed, mut severity, mut message) = (false, None, None);
-        let mut fields = Vec::new();
+        let mut fields = FieldsBuilder::with_capacity(parsed.fields.len());
         let roles = self.roles.get(format);
         for field in parsed.fields {
             let given = roles.and_then(|roles| roles.get(&field.name)).copied();
@@ -246,16 +332,34 @@ impl Assembler {
                             name
                         }
                     };
-                    fields.push((name, Arc::from(field.value)));
+                    fields.add(&raw, name, &field.value, field.range.start);
                 }
             }
         }
+        let guessed = format == CUSTOM_PATTERN;
+        let own = at.is_some()
+            || severity
+                .as_ref()
+                .is_some_and(|severity| !guessed || known(severity));
+        let above = self
+            .parent
+            .as_ref()
+            .filter(|(at, severity)| *at != 0 || severity.as_ref().is_some_and(known));
+        let joined = above.filter(|_| !own).map(|parent| parent.1.clone());
+        if joined.is_some() && guessed {
+            return self.carry_on(number, offset, raw, out);
+        }
+        self.mixed |= self.formats.preferred() != Some(format);
         let at = at
             .or(self.parent.as_ref().map(|parent| parent.0))
             .unwrap_or(0);
         self.release(at, out);
-        self.parent = Some((at, severity.clone()));
+        match joined {
+            Some(above) => severity = above,
+            None => self.parent = Some((at, severity.clone())),
+        }
         let message = message.unwrap_or_else(|| raw.clone());
+        let fields = fields.build(raw.clone());
         out.push(self.line(at, number, offset, severity, message, fields, raw, true));
     }
 
@@ -263,10 +367,19 @@ impl Assembler {
         self.release(file.modified.unwrap_or(0), out);
     }
 
-    fn release(&mut self, at: Millis, out: &mut Vec<Arc<Line>>) {
+    pub fn release(&mut self, at: Millis, out: &mut Vec<Arc<Line>>) {
         for (number, offset, raw) in std::mem::take(&mut self.orphans) {
             let message = raw.clone();
-            out.push(self.line(at, number, offset, None, message, Vec::new(), raw, false));
+            out.push(self.line(
+                at,
+                number,
+                offset,
+                None,
+                message,
+                LineFields::default(),
+                raw,
+                false,
+            ));
         }
     }
 
@@ -278,7 +391,7 @@ impl Assembler {
         offset: u64,
         severity: Option<Severity>,
         message: Arc<str>,
-        fields: Vec<(Arc<str>, Arc<str>)>,
+        fields: LineFields,
         raw: Arc<str>,
         fits: bool,
     ) -> Arc<Line> {
@@ -347,6 +460,45 @@ fn zone(text: &str) -> Option<Millis> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DEFAULT_PATTERN, PatternFormat};
+
+    struct Never;
+
+    impl Format for Never {
+        fn name(&self) -> &str {
+            "Never"
+        }
+
+        fn parse(&self, _: &str, _: &FileInfo) -> Option<Parsed> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_line_read_by_guesswork_needs_a_real_time_or_a_standard_level() {
+        let pattern: Arc<dyn Format> = Arc::new(PatternFormat::new(DEFAULT_PATTERN).unwrap());
+        let file = FileInfo {
+            name: "app.log".into(),
+            path: "app.log".into(),
+            size: 0,
+            modified: None,
+            identity: None,
+            can_read: true,
+        };
+        let fallback = Formats::new(Some(Arc::new(Never)), vec![pattern.clone()]);
+        for line in ["ARRAY JOIN [4] AS lvl", "SELECT name [1] FROM t"] {
+            assert!(fallback.read(line, &file).is_none(), "{line}");
+        }
+        for line in [
+            "2026-12-22 14:10:47,118 [worker-3] AUDIT queue",
+            "some when [worker-3] warning queue",
+            "some when [worker-3] 40 queue",
+        ] {
+            assert!(fallback.read(line, &file).is_some(), "{line}");
+        }
+        let chosen = Formats::new(Some(pattern), Vec::new());
+        assert!(chosen.read("ARRAY JOIN [4] AS lvl", &file).is_some());
+    }
 
     #[test]
     fn reads_common_timestamps() {

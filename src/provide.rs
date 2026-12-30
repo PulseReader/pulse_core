@@ -1,6 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
-use crate::{Answer, Millis, Parsed, Problem, Question, Server, Workspace};
+use crate::{
+    Answer, IndexRequest, Kept, Millis, Offer, Parsed, Problem, Question, Server, Workspace,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileInfo {
@@ -37,6 +39,12 @@ pub trait Reader: Send {
     fn files(&mut self) -> Result<Vec<FileInfo>, Problem>;
     fn read(&mut self, file: &FileInfo, from: u64, into: &mut [u8]) -> Result<usize, Problem>;
     fn wait(&mut self, longest: Duration);
+    fn hold(&mut self, _: &FileInfo) -> Result<Option<Arc<dyn Kept>>, Problem> {
+        Ok(None)
+    }
+    fn index(&mut self, _: &FileInfo, _: &IndexRequest) -> Result<Offer, Problem> {
+        Ok(Offer::No)
+    }
     fn unpacked_size(&mut self, _: &FileInfo) -> Result<Option<u64>, Problem> {
         Ok(None)
     }

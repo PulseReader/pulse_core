@@ -1,6 +1,9 @@
 mod assemble;
+mod block;
 mod days;
 mod field;
+#[cfg(feature = "fields")]
+mod fields;
 mod filter;
 mod id;
 mod line;
@@ -10,16 +13,21 @@ mod overview;
 mod pattern;
 mod problem;
 mod provide;
+mod remote;
 mod rules;
 mod server;
 mod sets;
 mod split;
 mod terminal;
+mod wire;
 mod workspace;
 
 pub use assemble::*;
+pub use block::*;
 pub use days::*;
 pub use field::*;
+#[cfg(feature = "fields")]
+pub use fields::*;
 pub use filter::*;
 pub use id::*;
 pub use line::*;
@@ -29,9 +37,11 @@ pub use overview::*;
 pub use pattern::*;
 pub use problem::*;
 pub use provide::*;
+pub use remote::*;
 pub use rules::*;
 pub use server::*;
 pub use sets::*;
 pub use split::*;
 pub use terminal::*;
+pub use wire::*;
 pub use workspace::*;

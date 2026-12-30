@@ -2,6 +2,9 @@ use std::collections::HashSet;
 
 use crate::{FileId, Level, Selection};
 
+/// Hides lines without a known level when it is one of `Filter::hidden_levels`.
+pub const OTHER_LEVEL: &str = "";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filter {
     pub text: String,
@@ -25,4 +28,5 @@ pub enum MatchCount {
 pub struct Counts {
     pub matches: MatchCount,
     pub levels: Vec<(Level, usize)>,
+    pub other: usize,
 }

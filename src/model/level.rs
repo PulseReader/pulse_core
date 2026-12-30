@@ -158,6 +158,14 @@ fn standard_name(name: &str) -> Option<&'static str> {
         .map(|(_, standard)| *standard)
 }
 
+pub fn is_standard_level(name: &str) -> bool {
+    let name = standard_name(name).unwrap_or(name);
+    parse_severity(name).is_some()
+        || ["debug", "info", "warn", "error", "fatal"]
+            .iter()
+            .any(|level| level.eq_ignore_ascii_case(name))
+}
+
 pub fn parse_severity(text: &str) -> Option<u16> {
     let text = text.trim();
     (!text.is_empty() && text.len() <= 3 && text.bytes().all(|b| b.is_ascii_digit()))
