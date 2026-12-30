@@ -1,4 +1,14 @@
-# pulse_core
+<p align="center">
+  <img src="docs/logo.svg" alt="PulseReader logo" width="96">
+</p>
+
+<h1 align="center">pulse_core</h1>
+
+<p align="center">The shared types and rules behind <a href="https://github.com/PulseReader/pulse_app">PulseReader</a>, a log file viewer.</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/PulseReader/pulse_app/main/docs/viewer.png" alt="PulseReader's log viewer, built on this crate" width="80%">
+</p>
 
 Plain data and logic for PulseReader: log lines and their order, filters, projects, levels, times and problems. It also has the traits that log files, formats, servers and saved settings implement.
 
