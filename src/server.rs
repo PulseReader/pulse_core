@@ -51,6 +51,10 @@ pub enum Question {
     Passphrase {
         key: PathBuf,
     },
+    SecretKey {
+        bucket: String,
+        id: String,
+    },
 }
 
 #[derive(Debug)]
