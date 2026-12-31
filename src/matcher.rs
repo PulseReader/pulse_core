@@ -283,6 +283,7 @@ mod tests {
             match_case: false,
             regex: false,
             only_matches: false,
+            only_unfit: false,
             range: Selection::everything(0),
             hidden_files: HashSet::new(),
             hidden_levels: HashSet::new(),

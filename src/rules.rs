@@ -239,6 +239,20 @@ impl Workspace {
                 }
                 self.servers.retain(|server| server.name != name);
             }
+            Change::ForgetBucket(name) => {
+                if !self.buckets.iter().any(|bucket| bucket.name == name) {
+                    return Err(missing("bucket"));
+                }
+                let location = Location::Cloud(name.clone());
+                if self
+                    .sources
+                    .iter()
+                    .any(|source| source.location == location)
+                {
+                    return Err(refused("A project still reads from this bucket."));
+                }
+                self.buckets.retain(|bucket| bucket.name != name);
+            }
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::{
-    Answer, IndexRequest, Kept, Millis, Offer, Parsed, Problem, Question, Server, Workspace,
+    Answer, Bucket, IndexRequest, Kept, Millis, Offer, Parsed, Problem, Question, Server, Workspace,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,14 +50,42 @@ pub trait Reader: Send {
     }
 }
 
+pub struct Listed {
+    pub folders: Vec<String>,
+    pub files: Vec<FileInfo>,
+}
+
 pub trait Place: Send + Sync {
     fn list(&self, folder: &str) -> Result<Vec<FileInfo>, Problem>;
     fn reader(&self, set: &FileSet) -> Result<Box<dyn Reader>, Problem>;
+
+    fn browse(&self, folder: &str) -> Result<Listed, Problem> {
+        Ok(Listed {
+            folders: Vec::new(),
+            files: self.list(folder)?,
+        })
+    }
+
+    fn list_all(&self, folder: &str) -> Result<Vec<FileInfo>, Problem> {
+        self.list(folder)
+    }
+
+    fn reader_in(&self, _folder: &str, set: &FileSet) -> Result<Box<dyn Reader>, Problem> {
+        self.reader(set)
+    }
 }
 
 pub trait Servers: Send + Sync {
     fn known(&self) -> Vec<Server>;
     fn connect(&self, server: &Server, ask: &dyn Ask) -> Result<Arc<dyn Place>, Problem>;
+}
+
+pub trait Clouds: Send + Sync {
+    fn connect(&self, bucket: &Bucket, ask: &dyn Ask) -> Result<Arc<dyn Place>, Problem>;
+
+    fn forget(&self, _: &Bucket) -> Result<(), Problem> {
+        Ok(())
+    }
 }
 
 pub trait Ask: Send + Sync {

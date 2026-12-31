@@ -1,5 +1,6 @@
 mod assemble;
 mod block;
+mod cloud;
 mod days;
 mod field;
 #[cfg(feature = "fields")]
@@ -24,6 +25,7 @@ mod workspace;
 
 pub use assemble::*;
 pub use block::*;
+pub use cloud::*;
 pub use days::*;
 pub use field::*;
 #[cfg(feature = "fields")]

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{FieldRole, LevelSet, Load, Millis, ProjectId, QueryHistory, Server, SourceId};
+use crate::{Bucket, FieldRole, LevelSet, Load, Millis, ProjectId, QueryHistory, Server, SourceId};
 
 pub const ID_BLOCK: u32 = 10_000;
 
@@ -10,6 +10,7 @@ pub struct Workspace {
     pub sources: Vec<Source>,
     pub history: QueryHistory,
     pub servers: Vec<Server>,
+    pub buckets: Vec<Bucket>,
     pub ids: Option<u32>,
 }
 
@@ -49,6 +50,7 @@ pub struct Source {
 pub enum Location {
     ThisComputer,
     Server(String),
+    Cloud(String),
 }
 
 #[derive(Clone, Debug)]
@@ -66,4 +68,5 @@ pub enum Change {
     RemoveLocation(ProjectId, Location),
     SetHistory(QueryHistory),
     ForgetServer(String),
+    ForgetBucket(String),
 }
