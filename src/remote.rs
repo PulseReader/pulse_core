@@ -325,6 +325,7 @@ fn query(from: &mut Reading) -> Option<Asked> {
         match_case: from.flag()?,
         regex: from.flag()?,
         only_matches: from.flag()?,
+        only_unfit: false,
         range: Selection {
             from: from.i64()?,
             to: time(from)?,
@@ -627,6 +628,7 @@ mod tests {
                     match_case: false,
                     regex: false,
                     only_matches: true,
+                    only_unfit: false,
                     range: Selection {
                         from: -1,
                         to: Some(5),

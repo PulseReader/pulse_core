@@ -11,6 +11,7 @@ pub struct Filter {
     pub match_case: bool,
     pub regex: bool,
     pub only_matches: bool,
+    pub only_unfit: bool,
     pub range: Selection,
     pub hidden_files: HashSet<FileId>,
     pub hidden_levels: HashSet<String>,
